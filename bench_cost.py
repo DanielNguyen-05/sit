@@ -36,17 +36,35 @@ VARIANTS = {
 }
 
 
+def variant_kwargs(variant):
+    """A name from VARIANTS, or model switches on top of the method, e.g.
+    "decomp=mask", "comp_branches=pool,split=3-6-3", "query_seqlen=64", "compress=0,detailer=0"."""
+    if variant in VARIANTS:
+        return dict(VARIANTS[variant])
+    kw = dict(VARIANTS["method"])
+    for item in variant.split(","):
+        k, v = item.split("=", 1)
+        if v.lower() in ("0", "false", "no"):
+            v = False
+        elif v.lower() in ("1", "true", "yes"):
+            v = True
+        elif v.isdigit():
+            v = int(v)
+        kw[k.strip()] = v
+    return kw
+
+
 def build(model_name, variant, args):
     kw = dict(input_size=args.image_size // 8, num_classes=1000, query_seqlen=args.query_len,
-              compressor_version=args.compressor_version, legacy_residual=False, zero_init_final=False,
-              **VARIANTS[variant])
+              compressor_version=args.compressor_version, legacy_residual=False, zero_init_final=False)
+    kw.update(variant_kwargs(variant))
     return SiT_models[model_name](**kw)
 
 
 def count_params(model):
     total = sum(p.numel() for p in model.parameters())
     unused = 0
-    if getattr(model, "compress", False):
+    if getattr(model, "compress", False) and hasattr(getattr(model, "decompressor", None), "pos_query"):
         bank = model.decompressor.pos_query                        # (max_seqlen, D), only L rows are read
         unused = (bank.shape[0] - model.x_embedder.num_patches) * bank.shape[1]
     return total, total - unused
@@ -145,7 +163,7 @@ def bench_sample(model_name, variant, args, device, dtype):
 
 def main(args):
     use_cuda = torch.cuda.is_available()
-    assert use_cuda or args.allow_cpu, "needs a GPU (--allow-cpu only for tests)"
+    assert use_cuda or args.allow_cpu or args.flops_only, "needs a GPU (--allow-cpu only for tests)"
     device = torch.device("cuda" if use_cuda else "cpu")
     gpu = torch.cuda.get_device_name(0) if use_cuda else "cpu"
     if args.amp == "auto":
@@ -163,6 +181,10 @@ def main(args):
             row = {"model": name, "variant": variant, "gpu": gpu, "params_m": total / 1e6,
                    "params_used_m": used / 1e6, "gflops_fwd": forward_gflops(m.to(device), device, args.image_size)}
             del m
+            if args.flops_only:
+                rows.append(row)
+                print(json.dumps(row), flush=True)
+                continue
             for label, fn in (("train", lambda: bench_train(name, variant, args, device, amp_dtype)),
                               ("sample", lambda: bench_sample(name, variant, args, device, None))):
                 try:
@@ -199,7 +221,10 @@ def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--models", nargs="+", default=["SiT-S/2", "SiT-B/2"], choices=list(SiT_models.keys()))
-    p.add_argument("--variants", nargs="+", default=["baseline", "method"], choices=list(VARIANTS))
+    p.add_argument("--variants", nargs="+", default=["baseline", "method"],
+                   help="baseline | method | model switches on top of the method, e.g. decomp=mask split=3-6-3 "
+                        "query_seqlen=64 'compress=0,detailer=0'")
+    p.add_argument("--flops-only", action="store_true", help="Count parameters and GFLOPs only (no timing; CPU is fine).")
     p.add_argument("--image-size", type=int, default=256)
     p.add_argument("--query-len", type=int, default=32)
     p.add_argument("--compressor-version", type=int, default=1, choices=[1, 2, 3])

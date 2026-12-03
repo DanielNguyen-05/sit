@@ -86,6 +86,8 @@ def default_out(ckpt, args):
             tag += f"-weak{args.weak_queries}-g{args.guidance_scale}" + ("-uncond" if args.weak_uncond else "")
     if args.guidance_interval:
         tag += "-int" + args.guidance_interval.replace(",", "_")
+    if args.seed != 0:
+        tag += f"-seed{args.seed}"
     return os.path.join(run_dir, sub, f"{name}_{tag}.json")
 
 
@@ -136,6 +138,10 @@ def evaluate(ckpt, args, rank, world, device, vae, inception, ref_mu, ref_sigma,
     feat_outer = torch.zeros(D, D, dtype=torch.float64, device=device)
     count = torch.zeros(1, dtype=torch.float64, device=device)
     amp = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.amp)
+    # --save-npz: keep the uint8 images (single process) for the ADM evaluator (sFID, IS, precision, recall)
+    keep_imgs = args.save_npz and world == 1
+    imgs = np.empty((args.num_samples, margs.image_size, margs.image_size, 3), dtype=np.uint8) if keep_imgs else None
+    n_kept = 0
     t0 = time.time()
     for it in range(iterations):
         # keep exactly num_samples overall: drop the tail of the last global batch
@@ -163,6 +169,9 @@ def evaluate(ckpt, args, rank, world, device, vae, inception, ref_mu, ref_sigma,
         for i in range(0, samples.shape[0], args.decode_batch_size):
             img = vae.decode(samples[i:i + args.decode_batch_size] / 0.18215).sample
             img = torch.clamp(127.5 * img + 128.0, 0, 255).to(torch.uint8)    # as written to PNG by sample_ddp.py
+            if keep_imgs:
+                imgs[n_kept:n_kept + img.shape[0]] = img.permute(0, 2, 3, 1).cpu().numpy()
+                n_kept += img.shape[0]
             feats = inception(img.float() / 255.0)[0].squeeze(-1).squeeze(-1).double()   # (b, 2048)
             feat_sum += feats.sum(0)
             feat_outer += feats.T @ feats
@@ -197,6 +206,10 @@ def evaluate(ckpt, args, rank, world, device, vae, inception, ref_mu, ref_sigma,
               "minutes": round(minutes, 1)}
     if args.save_stats and rank == 0:
         np.savez(os.path.splitext(args._out)[0] + "_stats.npz", mu=mu, sigma=sigma)
+    if keep_imgs:
+        np.savez(os.path.splitext(args._out)[0] + "_samples.npz", arr_0=imgs[:n_kept])   # ADM evaluator format
+    elif args.save_npz:
+        log("--save-npz needs a single process (python eval_fid.py, not torchrun with several GPUs); not saved")
     del model
     return result
 
@@ -273,6 +286,8 @@ if __name__ == "__main__":
     p.add_argument("--vae", type=str, default="ema", help="ema | mse | a local folder")
     p.add_argument("--log-every", type=int, default=20)
     p.add_argument("--save-stats", action="store_true", help="Also save the generated mu/sigma (about 34MB).")
+    p.add_argument("--save-npz", action="store_true",
+                   help="Also save all samples as uint8 <out>_samples.npz (ADM evaluator input; 50K images = 9.8GB).")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--allow-cpu", action="store_true", help="Tests only.")
     # architecture fallbacks for checkpoints without stored args (train.py checkpoints carry their own)

@@ -32,7 +32,7 @@ RUNS = {
                           350e3: 53.81, 400e3: 51.91},
                     method={400e3: 52.28}),
     "SiT-B/2": dict(it_s=(2.98, 5.13),
-                    base={400e3: 26.90},          # add 200e3 and 250e3 when their FID jobs finish
+                    base={200e3: 37.01, 250e3: 33.03, 400e3: 26.90},
                     method={400e3: 27.54}),
 }
 

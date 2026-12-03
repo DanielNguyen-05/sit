@@ -37,7 +37,9 @@ def parse_sde_args(parser):
 # ---------------------------------------------------------------------------------------
 MODEL_ARG_KEYS = ["model", "image_size", "num_classes", "query_len", "compressor_version",
                   "keep_ratio", "compress", "detailer", "legacy_residual", "zero_init_final",
-                  "query_budgets", "budget_mode", "budget_jitter"]
+                  "query_budgets", "budget_mode", "budget_jitter",
+                  "split", "comp_branches", "comp_concat", "decomp", "skip_fusion", "shortcut", "cab_adaln",
+                  "bottleneck"]
 
 def parse_model_args(parser):
     import argparse
@@ -62,6 +64,22 @@ def parse_model_args(parser):
                             "time_rev = the opposite (control).")
     group.add_argument("--budget-jitter", type=float, default=0.0,
                        help="time modes: std of the noise added to t before ranking (0 = strict).")
+    # ablations of the paper (defaults = the paper's model)
+    group.add_argument("--split", type=str, default=None,
+                       help="head-core-tail blocks, e.g. 3-6-3 or 1-10-1 (default: depth//6 at each end).")
+    group.add_argument("--comp-branches", type=str, default="both", choices=["both", "pool", "query"],
+                       help="pool = w/o query branch; query = w/o pooled branch.")
+    group.add_argument("--comp-concat", type=str, default="channel", choices=["channel", "seq"],
+                       help="seq = K/2 pooled cells + K/2 queries along the sequence axis.")
+    group.add_argument("--decomp", type=str, default="posq", choices=["posq", "mask", "nearest"],
+                       help="mask = mask token + fixed pos. emb. as queries; nearest = nearest unpooling (no CAB).")
+    group.add_argument("--skip-fusion", action=argparse.BooleanOptionalAction, default=True,
+                       help="--no-skip-fusion: the tail reads the decompressor output only.")
+    group.add_argument("--shortcut", type=str, default="avg", choices=["avg", "patch"],
+                       help="patch = learned patch embedding of x_t instead of the patch average.")
+    group.add_argument("--cab-adaln", action="store_true", help="Condition the compressor/decompressor on c (adaLN).")
+    group.add_argument("--bottleneck", type=str, default="qformer", choices=["qformer", "merge"],
+                       help="merge = HDiT-style pixel-unshuffle merge (FLOP-matched alternative).")
 
 def parse_budgets(spec):
     if not spec:
@@ -85,6 +103,14 @@ def model_kwargs_from_args(args):
         # checkpoints written before the residual fix have no such field -> they are legacy
         legacy_residual=getattr(args, "legacy_residual", True),
         zero_init_final=getattr(args, "zero_init_final", False),
+        split=getattr(args, "split", None),
+        comp_branches=getattr(args, "comp_branches", "both"),
+        comp_concat=getattr(args, "comp_concat", "channel"),
+        decomp=getattr(args, "decomp", "posq"),
+        skip_fusion=getattr(args, "skip_fusion", True),
+        shortcut=getattr(args, "shortcut", "avg"),
+        cab_adaln=getattr(args, "cab_adaln", False),
+        bottleneck=getattr(args, "bottleneck", "qformer"),
     )
 
 def apply_checkpoint_args(args, ckpt_args, log=print):

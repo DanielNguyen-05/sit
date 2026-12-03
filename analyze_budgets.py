@@ -85,7 +85,7 @@ def load_model(ckpt, args, device, log):
         budgets = [None]                                     # plain SiT
     elif model.query_budgets:
         budgets = list(model.query_budgets)                  # nested: every trained budget
-    elif hasattr(model.compressor, "query"):
+    elif hasattr(getattr(model, "compressor", None), "query"):
         budgets = [int(model.compressor.query.shape[0])]     # single-budget V1 compressor
     else:
         budgets = [None]                                     # V2 / V3: no budget knob

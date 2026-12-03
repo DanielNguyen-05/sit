@@ -157,49 +157,103 @@ def power_of_2_closest_to_root(x: int):
         i <<= 1
     return i
 
+def _cab_layer(q, mem, attn, ffn, norm1, norm2, legacy_residual=False, mod=None):
+    """One cross-attention block (CAB): queries q read from memory mem, then a gated FFN.
+    mod = (shift1, scale1, gate1, shift2, scale2, gate2), each (B, D), only for the adaLN-conditioned
+    ablation; the modulation is zero-initialised so the conditioned CAB starts as the plain one."""
+    if mod is None:
+        q = q + norm1(attn.forward(q, mem, mem, need_weights=False)[0])
+        h, gate = torch.chunk(ffn(q), 2, dim=-1)
+        return (h if legacy_residual else q) + norm2(h) * gate
+    sh1, sc1, g1, sh2, sc2, g2 = mod
+    q = q + norm1(attn.forward(modulate(q, sh1, sc1), mem, mem, need_weights=False)[0]) * (1 + g1.unsqueeze(1))
+    h, gate = torch.chunk(ffn(modulate(q, sh2, sc2)), 2, dim=-1)
+    return q + norm2(h) * gate * (1 + g2.unsqueeze(1))
+
+
 class QFormerBasedCompressor(nn.Module):
-    def __init__(self, query_seqlen:int, model_dim:int, legacy_residual:bool=False):
+    def __init__(self, query_seqlen:int, model_dim:int, legacy_residual:bool=False,
+                 branches:str="both", concat:str="channel", adaln:bool=False):
+        """branches: both (default) | pool (pooled branch only) | query (learned queries only).
+        concat:   channel (default; query k paired with cell k, then Wb: 2D -> D) |
+                  seq (K/2 pooled cells followed by K/2 query outputs along the sequence, no Wb).
+        adaln:    condition the CAB on c (ablation; zero-init, so it starts as the plain CAB)."""
         super().__init__()
+        assert branches in ("both", "pool", "query"), branches
+        assert concat in ("channel", "seq"), concat
+        assert concat == "channel" or branches == "both", "seq concat needs both branches"
         # legacy_residual=True reproduces the pre-fix forward (the FFN output replaced the
         # attention stream instead of being added to it). Only for old checkpoints.
         self.legacy_residual = legacy_residual
-        self.query = nn.Parameter(torch.randn([query_seqlen, model_dim]))
-        wq = power_of_2_closest_to_root(query_seqlen)
-        hq = query_seqlen // wq
-        self.pool = nn.Sequential(nn.Conv2d(model_dim, model_dim, kernel_size=(3,3), padding=(1,1)), nn.AdaptiveAvgPool2d((hq, wq)))
-        self.ffn = nn.ModuleList([
-            Mlp(in_features=model_dim, hidden_features=model_dim*2, out_features=model_dim*2, act_layer=nn.SiLU, drop=0)
-            for _ in range(1)])
-        self.attn = nn.ModuleList([nn.MultiheadAttention(model_dim, model_dim>>6, bias=True, add_bias_kv=True, batch_first=True) for _ in range(1)])
-        self.norm1 = nn.ModuleList([RMSNorm(model_dim) for _ in range(1)])
-        self.norm2 = nn.ModuleList([RMSNorm(model_dim) for _ in range(1)])
-        self.blend = nn.Linear(2 * model_dim, model_dim)
-            
-        
-    def forward(self, x:torch.Tensor, num_queries:int=None):
+        self.branches, self.concat = branches, concat
+        n_pool = n_q = query_seqlen
+        if concat == "seq":
+            n_pool = query_seqlen // 2
+            n_q = query_seqlen - n_pool
+        if branches == "pool":
+            n_q = 0
+        if branches == "query":
+            n_pool = 0
+        self.n_pool, self.n_q = n_pool, n_q
+        self.grid = None
+        if n_q:
+            self.query = nn.Parameter(torch.randn([n_q, model_dim]))
+        if n_pool:
+            wq = power_of_2_closest_to_root(n_pool)
+            hq = n_pool // wq
+            assert hq * wq == n_pool, f"{n_pool} pooled cells do not form a grid"
+            self.grid = (hq, wq)
+            self.pool = nn.Sequential(nn.Conv2d(model_dim, model_dim, kernel_size=(3,3), padding=(1,1)), nn.AdaptiveAvgPool2d((hq, wq)))
+        if n_q:
+            self.ffn = nn.ModuleList([
+                Mlp(in_features=model_dim, hidden_features=model_dim*2, out_features=model_dim*2, act_layer=nn.SiLU, drop=0)
+                for _ in range(1)])
+            self.attn = nn.ModuleList([nn.MultiheadAttention(model_dim, model_dim>>6, bias=True, add_bias_kv=True, batch_first=True) for _ in range(1)])
+            self.norm1 = nn.ModuleList([RMSNorm(model_dim) for _ in range(1)])
+            self.norm2 = nn.ModuleList([RMSNorm(model_dim) for _ in range(1)])
+            self.ada = nn.Sequential(nn.SiLU(), nn.Linear(model_dim, 6 * model_dim)) if adaln else None
+        if branches == "both" and concat == "channel":
+            self.blend = nn.Linear(2 * model_dim, model_dim)
+
+    @property
+    def is_default(self):
+        return self.branches == "both" and self.concat == "channel"
+
+    def forward(self, x:torch.Tensor, num_queries:int=None, c:torch.Tensor=None):
         """num_queries=K < query_seqlen uses only the first K queries (nested prefix) and a
-        K-cell pooled grid; K = query_seqlen (or None) is exactly the original forward."""
+        K-cell pooled grid; K = query_seqlen (or None) is exactly the original forward.
+        c: conditioning, only read by the adaLN-conditioned ablation."""
         B, L, D = x.shape
-        K = self.query.shape[0] if num_queries is None else int(num_queries)
-        assert 0 < K <= self.query.shape[0], f"num_queries={K} outside 1..{self.query.shape[0]}"
-        query = self.query[:K].expand((B, -1, -1))
+        K_max = self.n_q if self.n_q else self.n_pool
+        K = K_max if num_queries is None else int(num_queries)
+        assert K == K_max or self.is_default, "token budgets need the default compressor"
+        assert 0 < K <= K_max, f"num_queries={K} outside 1..{K_max}"
         wl = power_of_2_closest_to_root(L)
 
-        r = rearrange(x, "B (H W) C -> B C H W", W=wl)
-        if K == self.query.shape[0]:
-            r = self.pool(r)
-        else:
-            wq = power_of_2_closest_to_root(K)
-            hq = K // wq
-            assert hq * wq == K, f"num_queries={K} does not form a grid (use powers of two)"
-            r = F.adaptive_avg_pool2d(self.pool[0](r), (hq, wq))
-        r = rearrange(r, "B C H W -> B (H W) C")
-        q = query
+        r = None
+        if self.n_pool:
+            r = rearrange(x, "B (H W) C -> B C H W", W=wl)
+            if K == K_max:
+                r = self.pool(r)
+            else:
+                wq = power_of_2_closest_to_root(K)
+                hq = K // wq
+                assert hq * wq == K, f"num_queries={K} does not form a grid (use powers of two)"
+                r = F.adaptive_avg_pool2d(self.pool[0](r), (hq, wq))
+            r = rearrange(r, "B C H W -> B (H W) C")
+            if not self.n_q:
+                return r
+        q = self.query[:K].expand((B, -1, -1))
+        mod = None
+        if self.ada is not None:
+            assert c is not None, "the adaLN-conditioned compressor needs c"
+            mod = self.ada(c).chunk(6, dim=-1)
         for ffn, attn, norm1, norm2 in zip(self.ffn, self.attn, self.norm1, self.norm2):
-            q = q + norm1(attn.forward(q, x, x, need_weights=False)[0])
-            h, gate = torch.chunk(ffn(q), 2, dim=-1)
-            q = (h if self.legacy_residual else q) + norm2(h) * gate
-
+            q = _cab_layer(q, x, attn, ffn, norm1, norm2, self.legacy_residual, mod)
+        if r is None:
+            return q
+        if self.concat == "seq":
+            return torch.cat([r, q], dim=1)
         return self.blend(torch.cat([r, q], dim=-1))
 
 
@@ -331,13 +385,23 @@ class QFormerDecompressor(nn.Module):
     compressed tokens. Each output token is anchored to its own spatial slot, so the
     decompressor can place recovered detail where it belongs -- E-MMDiT (arXiv:2510.27135)
     ablates this "Position Reinforcement on reconstructed tokens" as ~10% FID (24.78->22.42),
-    and it matters even more here since the Q-Former compressor pools away all spatial layout."""
-    def __init__(self, model_dim:int, max_seqlen:int=4096, legacy_residual:bool=False):
+    and it matters even more here since the Q-Former compressor pools away all spatial layout.
+
+    mode = posq (default, learned per-location queries) | mask (ablation: one learned mask token
+    plus the fixed sin-cos position embedding of the trunk as the queries)."""
+    def __init__(self, model_dim:int, max_seqlen:int=4096, legacy_residual:bool=False,
+                 mode:str="posq", adaln:bool=False):
         super().__init__()
+        assert mode in ("posq", "mask"), mode
         self.legacy_residual = legacy_residual   # see QFormerBasedCompressor
+        self.mode = mode
         NUM_LAYERS = 1
-        self.pos_query = nn.Parameter(torch.empty(max_seqlen, model_dim))
-        nn.init.trunc_normal_(self.pos_query, std=0.02)
+        if mode == "posq":
+            self.pos_query = nn.Parameter(torch.empty(max_seqlen, model_dim))
+            nn.init.trunc_normal_(self.pos_query, std=0.02)
+        else:
+            self.mask_token = nn.Parameter(torch.empty(1, 1, model_dim))
+            nn.init.trunc_normal_(self.mask_token, std=0.02)
         self.cross = nn.ModuleList([
             nn.MultiheadAttention(model_dim, model_dim>>6, bias=True, add_bias_kv=True, batch_first=True)
             for _ in range(NUM_LAYERS)])
@@ -346,17 +410,24 @@ class QFormerDecompressor(nn.Module):
             for _ in range(NUM_LAYERS)])
         self.norm1 = nn.ModuleList([RMSNorm(model_dim) for _ in range(NUM_LAYERS)])
         self.norm2 = nn.ModuleList([RMSNorm(model_dim) for _ in range(NUM_LAYERS)])
+        self.ada = nn.Sequential(nn.SiLU(), nn.Linear(model_dim, 6 * model_dim)) if adaln else None
 
 
-    def forward(self, x:torch.Tensor, original_seqlen:int):
+    def forward(self, x:torch.Tensor, original_seqlen:int, pos:torch.Tensor=None, c:torch.Tensor=None):
         B = x.shape[0]
-        assert original_seqlen <= self.pos_query.shape[0], \
-            f"decompressor pos_query bank ({self.pos_query.shape[0]}) too small for seqlen {original_seqlen}"
-        q = self.pos_query[:original_seqlen].expand(B, -1, -1)   # (B, L, D) position queries
+        if self.mode == "posq":
+            assert original_seqlen <= self.pos_query.shape[0], \
+                f"decompressor pos_query bank ({self.pos_query.shape[0]}) too small for seqlen {original_seqlen}"
+            q = self.pos_query[:original_seqlen].expand(B, -1, -1)   # (B, L, D) position queries
+        else:
+            assert pos is not None and pos.shape[1] == original_seqlen, "mask mode needs the (1, L, D) position embedding"
+            q = (self.mask_token + pos).expand(B, -1, -1)
+        mod = None
+        if self.ada is not None:
+            assert c is not None, "the adaLN-conditioned decompressor needs c"
+            mod = self.ada(c).chunk(6, dim=-1)
         for cross, ffn, norm1, norm2 in zip(self.cross, self.ffn, self.norm1, self.norm2):
-            q = q + norm1(cross(q, x, x, need_weights=False)[0])  # cross-attend queries -> compressed tokens
-            h, gate = torch.chunk(ffn(q), 2, dim=-1)
-            q = (h if self.legacy_residual else q) + norm2(h) * gate
+            q = _cab_layer(q, x, cross, ffn, norm1, norm2, self.legacy_residual, mod)   # queries -> compressed tokens
         return q
     
 class SiT(nn.Module):
@@ -387,6 +458,15 @@ class SiT(nn.Module):
         query_budgets=None,         # e.g. (8, 16, 32, 64): train one model for several token budgets (nested queries)
         budget_mode:str="uniform",  # uniform = random budget per sample; time = fewer tokens at high noise; time_rev = the opposite
         budget_jitter:float=0.0,    # time modes: std of the noise added to t before ranking (0 = strict)
+        # ---- ablations (defaults = the paper's model; old checkpoints load unchanged) ----
+        split:str=None,             # "H-C-T" blocks at full res / in the core / at full res, e.g. "3-6-3"; None = depth//6 at each end
+        comp_branches:str="both",   # both | pool | query  (compressor branches)
+        comp_concat:str="channel",  # channel | seq        (how the two branches are combined)
+        decomp:str="posq",          # posq (learned positional queries) | mask (mask token + fixed PE) | nearest (nearest unpooling, no CAB)
+        skip_fusion:bool=True,      # False: the tail reads the decompressor output only (X_tail = U)
+        shortcut:str="avg",         # avg (patch average of x_t) | patch (second learned patch embedding)
+        cab_adaln:bool=False,       # condition the compressor/decompressor CABs on c through adaLN
+        bottleneck:str="qformer",   # qformer (ours) | merge (HDiT-style pixel-unshuffle merge + linear, linear split)
     ):
         super().__init__()
         self.learn_sigma = learn_sigma
@@ -403,7 +483,26 @@ class SiT(nn.Module):
         self.compress = compress
         self.use_detailer = detailer
         self.zero_init_final = zero_init_final
-        self.layer_landmarks = [depth // 6, depth - (depth // 6)]
+        if split:
+            h_, c_, t_ = (int(v) for v in str(split).split("-"))
+            assert h_ + c_ + t_ == depth and h_ >= 0 and t_ >= 0 and c_ > 0, f"split {split} does not add up to depth {depth}"
+            self.layer_landmarks = [h_, depth - t_]
+        else:
+            self.layer_landmarks = [depth // 6, depth - (depth // 6)]
+        assert shortcut in ("avg", "patch"), shortcut
+        assert decomp in ("posq", "mask", "nearest"), decomp
+        assert bottleneck in ("qformer", "merge"), bottleneck
+        self.shortcut = shortcut
+        self.decomp = decomp
+        self.skip_fusion = skip_fusion
+        self.cab_adaln = cab_adaln
+        self.bottleneck = bottleneck
+        nondefault = (comp_branches != "both" or comp_concat != "channel" or decomp != "posq" or not skip_fusion
+                      or cab_adaln or bottleneck != "qformer")
+        assert not (nondefault and (query_budgets or aux_recon or compressor_version != 1)), \
+            "the ablation switches are only implemented for the plain V1 model"
+        assert not (decomp == "nearest" and comp_branches == "query"), "nearest unpooling needs the pooled layout"
+        assert not (decomp == "nearest" and comp_concat == "seq"), "nearest unpooling needs one token per cell"
         self.query_budgets = tuple(sorted(int(k) for k in query_budgets)) if query_budgets else None
         self.budget_mode = budget_mode
         self.budget_jitter = budget_jitter
@@ -426,19 +525,40 @@ class SiT(nn.Module):
         ])
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
         if detailer:
-            self.detailer = nn.Linear(hidden_size + in_channels, hidden_size)
+            if shortcut == "patch":
+                self.detail_embedder = PatchEmbed(input_size, patch_size, in_channels, hidden_size, bias=True)
+                self.detailer = nn.Linear(2 * hidden_size, hidden_size)
+            else:
+                self.detailer = nn.Linear(hidden_size + in_channels, hidden_size)
         self.final_layer = FinalLayer(hidden_size, patch_size, self.out_channels)
         # The extra modules are only built when used, so the baseline's parameter count and
         # state_dict are those of a plain SiT.
-        if compress:
+        if compress and bottleneck == "merge":
+            # HDiT-style merge: (fh x fw) neighbouring tokens -> one token (pixel-unshuffle + linear);
+            # split = linear + pixel-shuffle. Same K, same core blocks and same skip fusion as ours.
+            g = int(num_patches ** 0.5)
+            wq = power_of_2_closest_to_root(query_seqlen)
+            hq = query_seqlen // wq
+            assert hq * wq == query_seqlen and g % hq == 0 and g % wq == 0, f"cannot merge {g}x{g} into {query_seqlen} tokens"
+            self.merge_grid = (hq, wq, g // hq, g // wq)
+            fhw = (g // hq) * (g // wq)
+            self.merge_in = nn.Linear(fhw * hidden_size, hidden_size)
+            self.merge_out = nn.Linear(hidden_size, fhw * hidden_size)
+            if skip_fusion:
+                self.fuser = nn.Linear(hidden_size * 2, hidden_size)
+        elif compress:
             if compressor_version == 3:
                 self.compressor = QFormerBasedCompressorV3(query_seqlen=query_seqlen, model_dim=hidden_size, keep_ratio=keep_ratio)
             elif compressor_version == 2:
                 self.compressor = QFormerBasedCompressorV2(query_seqlen=query_seqlen, model_dim=hidden_size)
             else:
-                self.compressor = QFormerBasedCompressor(query_seqlen=query_seqlen, model_dim=hidden_size, legacy_residual=legacy_residual)
-            self.decompressor = QFormerDecompressor(hidden_size, legacy_residual=legacy_residual)
-            self.fuser = nn.Linear(hidden_size * 2, hidden_size)
+                self.compressor = QFormerBasedCompressor(query_seqlen=query_seqlen, model_dim=hidden_size, legacy_residual=legacy_residual,
+                                                         branches=comp_branches, concat=comp_concat, adaln=cab_adaln)
+            if decomp != "nearest":
+                self.decompressor = QFormerDecompressor(hidden_size, legacy_residual=legacy_residual,
+                                                        mode=decomp, adaln=cab_adaln)
+            if skip_fusion:
+                self.fuser = nn.Linear(hidden_size * 2, hidden_size)
         self.initialize_weights()
         
 
@@ -450,7 +570,12 @@ class SiT(nn.Module):
                 if module.bias is not None:
                     nn.init.constant_(module.bias, 0)
         self.apply(_basic_init)
-        if self.compress:
+        # adaLN of the conditioned CAB ablation: zero, so the conditioned CAB starts as the plain one
+        for m in self.modules():
+            if getattr(m, "ada", None) is not None:
+                nn.init.constant_(m.ada[-1].weight, 0)
+                nn.init.constant_(m.ada[-1].bias, 0)
+        if self.compress and hasattr(self, "compressor"):
             if hasattr(self.compressor, 'query'):          # V1
                 nn.init.normal_(self.compressor.query, 0, .02)
             if hasattr(self.compressor, '_zero_adaptive'):  # V2: re-zero FiLM/importance after xavier apply
@@ -531,18 +656,43 @@ class SiT(nn.Module):
     def _embed(self, x, t, y):
         b, _, h, w = x.shape
         hx = None
-        if self.use_detailer:
+        if self.use_detailer and self.shortcut == "patch":
+            hx = self.detail_embedder(x)
+        elif self.use_detailer:
             hx = rearrange(x, "b c (h p) (w q) -> (b h w) c p q", p=self.patch_size, q=self.patch_size)
             hx = rearrange(self.pool(hx), "(b h w) c p q -> b (h p w q) c", h=h//self.patch_size, w=w//self.patch_size)
         x = self.x_embedder(x) + self.pos_embed  # (N, T, D), where T = H * W / patch_size ** 2
         c = self.t_embedder(t) + self.y_embedder(y, self.training)   # (N, D)
         return x, c, hx
 
+    def _compress(self, x, c, num_queries=None):
+        if self.bottleneck == "merge":
+            hq, wq, fh, fw = self.merge_grid
+            return self.merge_in(rearrange(x, "B (h fh w fw) D -> B (h w) (fh fw D)", h=hq, fh=fh, w=wq, fw=fw))
+        if self.cab_adaln:
+            return self.compressor(x, num_queries, c=c)
+        return self.compressor(x) if num_queries is None else self.compressor(x, num_queries)
+
+    def _decompress(self, z, c, L):
+        if self.bottleneck == "merge":
+            hq, wq, fh, fw = self.merge_grid
+            return rearrange(self.merge_out(z), "B (h w) (fh fw D) -> B (h fh w fw) D", h=hq, fh=fh, w=wq, fw=fw)
+        if self.decomp == "nearest":
+            # token k of the core output belongs to cell k of the pooled grid: copy it to every
+            # location of that cell (works for any K of the default compressor)
+            K = z.shape[1]
+            wq = power_of_2_closest_to_root(K)
+            hq = K // wq
+            g = int(L ** 0.5)
+            u = rearrange(z, "B (h w) D -> B D h w", h=hq, w=wq)
+            return rearrange(F.interpolate(u, size=(g, g), mode="nearest"), "B D H W -> B (H W) D")
+        return self.decompressor(z, L, pos=self.pos_embed, c=c if self.cab_adaln else None)
+
     def _bottleneck(self, x, c, num_queries=None):
         """compress -> middle blocks on the short sequence -> decompress -> fuse with the skip."""
         r = x
         L = x.shape[1]
-        z = self.compressor(x) if num_queries is None else self.compressor(x, num_queries)
+        z = self._compress(x, c, num_queries)
         aux = None
         # [aux #1] decode r straight back from the compressed tokens (bypassing the
         # transformer blocks) so compressor+decompressor form an autoencoder pair whose
@@ -551,7 +701,9 @@ class SiT(nn.Module):
             aux = self.aux_recon_weight * nn.functional.mse_loss(self.decompressor(z, L), r.detach())
         for block in self.blocks[self.layer_landmarks[0]:self.layer_landmarks[1]]:
             z = block(z, c)
-        z = self.decompressor(z, L)
+        z = self._decompress(z, c, L)
+        if not self.skip_fusion:
+            return z, aux
         return self.fuser(torch.cat([r, z], dim=-1)), aux
 
     def _nested_bottleneck(self, x, c, t):
@@ -744,6 +896,15 @@ def SiT_B_8(**kwargs):
 def SiT_S_2(**kwargs):
     return SiT(depth=12, hidden_size=384, patch_size=2, num_heads=6, **kwargs)
 
+def SiT_S_2_d7(**kwargs):     # shallow FLOP-matched baseline (Table III)
+    return SiT(depth=7, hidden_size=384, patch_size=2, num_heads=6, **kwargs)
+
+def SiT_S_2_w288(**kwargs):   # narrow FLOP-matched baseline (Table III); head dim 48
+    return SiT(depth=12, hidden_size=288, patch_size=2, num_heads=6, **kwargs)
+
+def SiT_S_2_d14(**kwargs):    # parameter-matched baseline (Table VII)
+    return SiT(depth=14, hidden_size=384, patch_size=2, num_heads=6, **kwargs)
+
 def SiT_S_4(**kwargs):
     return SiT(depth=12, hidden_size=384, patch_size=4, num_heads=6, **kwargs)
 
@@ -756,4 +917,5 @@ SiT_models = {
     'SiT-L/2':  SiT_L_2,   'SiT-L/4':  SiT_L_4,   'SiT-L/8':  SiT_L_8,
     'SiT-B/2':  SiT_B_2,   'SiT-B/4':  SiT_B_4,   'SiT-B/8':  SiT_B_8,
     'SiT-S/2':  SiT_S_2,   'SiT-S/4':  SiT_S_4,   'SiT-S/8':  SiT_S_8,
+    'SiT-S/2-d7': SiT_S_2_d7, 'SiT-S/2-w288': SiT_S_2_w288, 'SiT-S/2-d14': SiT_S_2_d14,
 }
