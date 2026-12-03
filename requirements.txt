@@ -4,6 +4,9 @@
 #   pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 #   pip install -r requirements.txt
 #
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.5.1          # pinned here too: without the pin, pip upgrades torch to a CUDA 13 build the driver cannot run
+torchvision==0.20.1
 timm==1.0.30
 diffusers==0.35.2     # do not use a newer release with torch 2.5: 0.41 fails at import (needs torch.accelerator)
 accelerate
