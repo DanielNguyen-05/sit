@@ -1,0 +1,24 @@
+# Lane B: everything B/2 (Tables I, II, IX, Fig. 4). The SqueezeSiT-B/2 checkpoints were lost with the
+# server, so the model is trained again with the same command as before (job 79034).
+#   sbatch --exclude=gpu04 --job-name=qB scripts/queue.sh configs/queue_B.txt
+
+python -u tools/smoke_variants.py --ckpt results/baseline_B2/checkpoints/0400000.pt
+
+# ---- 1. Table II: baseline B/2 at 300K and 350K (FID-50K), to interpolate the time-matched numbers
+python -u eval_fid.py --ckpt results/baseline_B2/checkpoints/0300000.pt
+python -u eval_fid.py --ckpt results/baseline_B2/checkpoints/0350000.pt
+
+# ---- 2. retrain SqueezeSiT-B/2 (about 22 h on one A100), then FID-50K along training
+MODEL=SiT-B/2 EXP=method_B2 bash scripts/train.sh method
+python -u eval_fid.py --ckpt results/method_B2/checkpoints/0400000.pt --seed 0 --save-npz
+python -u eval_fid.py --ckpt results/method_B2/checkpoints/0200000.pt results/method_B2/checkpoints/0250000.pt results/method_B2/checkpoints/0300000.pt results/method_B2/checkpoints/0350000.pt
+
+# ---- 3. Fig. 4: same noise and labels, CFG 1.5
+python -u tools/sample_pairs.py --ckpt results/baseline_B2/checkpoints/0400000.pt results/method_B2/checkpoints/0400000.pt --out results/figures/samples_B2
+
+# ---- 4. Table IX: seeds 1 and 2 for both B/2 models; baseline seed 0 again, only to keep its images
+python -u eval_fid.py --ckpt results/method_B2/checkpoints/0400000.pt   --seed 1
+python -u eval_fid.py --ckpt results/method_B2/checkpoints/0400000.pt   --seed 2
+python -u eval_fid.py --ckpt results/baseline_B2/checkpoints/0400000.pt --seed 1
+python -u eval_fid.py --ckpt results/baseline_B2/checkpoints/0400000.pt --seed 2
+python -u eval_fid.py --ckpt results/baseline_B2/checkpoints/0400000.pt --seed 0 --save-npz --out results/baseline_B2/fid/0400000_SDE-Euler-250-cfg1.0-n50000-npz.json

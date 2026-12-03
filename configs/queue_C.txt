@@ -1,0 +1,32 @@
+# Lane C: Table IV ablations, SiT-S/2, 200K steps each (same recipe), then FID-10K at 200K.
+# Order = priority given in the paper. About 4-6 h per run.
+#   sbatch --exclude=gpu04 --job-name=qC scripts/queue.sh configs/queue_C.txt
+
+python -u tools/smoke_variants.py
+
+EXP=abl_no_pooled   STEPS=200000 bash scripts/train.sh method --comp-branches query
+python -u eval_fid.py --ckpt results/abl_no_pooled/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_no_query    STEPS=200000 bash scripts/train.sh method --comp-branches pool
+python -u eval_fid.py --ckpt results/abl_no_query/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_mask_token  STEPS=200000 bash scripts/train.sh method --decomp mask
+python -u eval_fid.py --ckpt results/abl_mask_token/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_no_skip     STEPS=200000 bash scripts/train.sh method --no-skip-fusion
+python -u eval_fid.py --ckpt results/abl_no_skip/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_no_shortcut STEPS=200000 bash scripts/train.sh method --no-detailer
+python -u eval_fid.py --ckpt results/abl_no_shortcut/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_k16         STEPS=200000 bash scripts/train.sh method --query-len 16
+python -u eval_fid.py --ckpt results/abl_k16/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_k64         STEPS=200000 bash scripts/train.sh method --query-len 64
+python -u eval_fid.py --ckpt results/abl_k64/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_split363    STEPS=200000 bash scripts/train.sh method --split 3-6-3
+python -u eval_fid.py --ckpt results/abl_split363/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_split1101   STEPS=200000 bash scripts/train.sh method --split 1-10-1
+python -u eval_fid.py --ckpt results/abl_split1101/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_seq_concat  STEPS=200000 bash scripts/train.sh method --comp-concat seq
+python -u eval_fid.py --ckpt results/abl_seq_concat/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_nearest     STEPS=200000 bash scripts/train.sh method --decomp nearest
+python -u eval_fid.py --ckpt results/abl_nearest/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_patch_emb   STEPS=200000 bash scripts/train.sh method --shortcut patch
+python -u eval_fid.py --ckpt results/abl_patch_emb/checkpoints/0200000.pt --num-samples 10000
+EXP=abl_adaln_cab   STEPS=200000 bash scripts/train.sh method --cab-adaln
+python -u eval_fid.py --ckpt results/abl_adaln_cab/checkpoints/0200000.pt --num-samples 10000

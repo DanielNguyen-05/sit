@@ -1,0 +1,51 @@
+# Lane A: S/2 evaluations (Tables I, IV, V, VIII, IX, Fig. 5), then the FLOP-matched baselines (Table III).
+#   sbatch --exclude=gpu04 --job-name=qA scripts/queue.sh configs/queue_A.txt
+# One command per line, run from the repository root. Finished lines are skipped on resubmission.
+
+# ---- 0. code check (CPU, ~1 min): every variant builds, trains one step; old checkpoints still load
+python -u tools/smoke_variants.py --ckpt results/method/checkpoints/0400000.pt results/baseline/checkpoints/0400000.pt
+
+# ---- 1. cost of every variant on this GPU (Tables I, III, IV: params, GFLOPs, it/s, memory, img/s), ~1 h
+python -u bench_cost.py --models SiT-S/2 SiT-B/2 --variants baseline method --out results/bench/tableI.json
+python -u bench_cost.py --models SiT-S/2 --variants comp_branches=query comp_branches=pool decomp=mask skip_fusion=0 detailer=0 comp_concat=seq decomp=nearest shortcut=patch cab_adaln=1 query_seqlen=16 query_seqlen=64 split=1-10-1 split=3-6-3 bottleneck=merge --out results/bench/tableIV.json
+python -u bench_cost.py --models SiT-S/2-d7 SiT-S/2-w288 SiT-S/4 SiT-S/2-d14 --variants baseline --out results/bench/tableIII.json
+# Table VIII (L/2, XL/2 counted, not trained) and the 512 px FLOP count (K = 128 keeps r = 8)
+python -u bench_cost.py --flops-only --models SiT-L/2 SiT-XL/2 --variants baseline method --out results/bench/tableVIII.json
+python -u bench_cost.py --flops-only --image-size 512 --query-len 128 --models SiT-S/2 SiT-B/2 --variants baseline method --out results/bench/flops512.json
+
+# ---- 2. Fig. 5: loss per noise level, both S/2 models at 400K (20 noise levels, 10K latents, fixed noise)
+python -u analyze_budgets.py --data-path "$SIT_DATA" --num-samples 10000 --num-t 20 --name loss_gap_S2 --ckpt results/method/checkpoints/0400000.pt results/baseline/checkpoints/0400000.pt
+
+# ---- 3. Table V: FID-10K with CFG 1.0 / 1.5 / 2.0, both S/2 models, all timed in this one job
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --num-samples 10000 --cfg-scale 1.0
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --num-samples 10000 --cfg-scale 1.0
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --num-samples 10000 --cfg-scale 1.5
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --num-samples 10000 --cfg-scale 1.5
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --num-samples 10000 --cfg-scale 2.0
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --num-samples 10000 --cfg-scale 2.0
+
+# ---- 4. Table IV, first two rows: both S/2 models at 200K, FID-10K
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0200000.pt --num-samples 10000
+python -u eval_fid.py --ckpt results/method/checkpoints/0200000.pt   --num-samples 10000
+
+# ---- 5. Table IX: FID-50K over three sampling seeds; seed 0 also keeps the 50K images for sFID/IS/P/R
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --seed 0 --save-npz
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --seed 0 --save-npz
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --seed 1
+python -u eval_fid.py --ckpt results/method/checkpoints/0400000.pt   --seed 2
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --seed 1
+python -u eval_fid.py --ckpt results/baseline/checkpoints/0400000.pt --seed 2
+
+# ---- 6. Table III: FLOP-matched baselines, 400K steps, same recipe, then FID-50K
+MODEL=SiT-S/2-d7   EXP=sit_d7    bash scripts/train.sh baseline
+python -u eval_fid.py --ckpt results/sit_d7/checkpoints/0400000.pt
+MODEL=SiT-S/2-w288 EXP=sit_w288  bash scripts/train.sh baseline
+python -u eval_fid.py --ckpt results/sit_w288/checkpoints/0400000.pt
+MODEL=SiT-S/4      EXP=sit_s4    bash scripts/train.sh baseline
+python -u eval_fid.py --ckpt results/sit_s4/checkpoints/0400000.pt
+EXP=hdit_merge bash scripts/train.sh method --bottleneck merge
+python -u eval_fid.py --ckpt results/hdit_merge/checkpoints/0400000.pt
+
+# ---- 7. Table VII (lower priority): parameter-matched SiT, d = 14
+MODEL=SiT-S/2-d14  EXP=sit_d14   bash scripts/train.sh baseline
+python -u eval_fid.py --ckpt results/sit_d14/checkpoints/0400000.pt

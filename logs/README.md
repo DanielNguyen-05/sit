@@ -11,6 +11,7 @@ Riêng job train in đường loss ra `.err`; `tools/plot_loss.py` đọc từ �
 | `analysis/` | đo loss theo mức nhiễu và số token | `scripts/budget_loss.sh` |
 | `bench/` | đo chi phí: tham số, GFLOPs, tốc độ, bộ nhớ | `scripts/bench.sh` |
 | `prepare/` | chuẩn bị dữ liệu (mã hóa ImageNet) | `scripts/encode.sh` |
+| `queue/` | một danh sách lệnh (train, FID, phân tích) trong một job; `queue/<danh sách>/<số dòng>.log` là log từng lệnh, `queue/<danh sách>.done` ghi các dòng đã xong | `scripts/queue.sh` |
 
 ## Các job đã có (SiT-S/2 trừ khi ghi B/2; FID không CFG trừ khi ghi rõ)
 

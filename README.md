@@ -10,7 +10,7 @@ Details of every change from upstream SiT: [docs/CHANGES.md](docs/CHANGES.md).
 
 ```
 .                         repository root = /media/ltnghia33/sit on the cluster
-├── models.py             SiT, compressor (V1/V2/V3), decompressor, token budgets
+├── models.py             SiT, compressor (V1/V2/V3), decompressor, token budgets, paper ablation switches
 ├── transport/            flow-matching interpolants, losses, ODE/SDE samplers (upstream SiT)
 ├── dataset.py            MemmapLatentDataset (data/latents.npy + labels.npy)
 ├── train.py              training (DDP, resume, AMP, EMA milestones)
@@ -22,15 +22,19 @@ Details of every change from upstream SiT: [docs/CHANGES.md](docs/CHANGES.md).
 ├── scripts/              Slurm and shell entry points
 │   ├── env.sh            THE ONLY FILE WITH MACHINE-SPECIFIC PATHS (conda, data, ...)
 │   ├── train.sh          sbatch scripts/train.sh {baseline|method|legacy} [train.py flags]
+│   ├── queue.sh          sbatch scripts/queue.sh configs/<list>.txt   (many runs/evals in ONE 1-GPU job)
 │   ├── fid.sh            sbatch scripts/fid.sh <ckpt.pt> ...
 │   ├── bench.sh          cost table
 │   ├── prepare_fid.sh    one-time: FID reference stats, Inception, SD-VAE -> fid_ref/
 │   ├── encode.sh         one-time: ImageNet -> data/latents.npy, data/labels.npy
 │   └── migrate_layout.sh one-time: old v2/ layout -> this one
-├── tools/                no GPU needed
+├── configs/              command lists for queue.sh / fid_batch.sh (queue_A/B/C = the paper's experiments)
+├── tools/                helpers; all run on CPU except sample_pairs.py
+│   ├── smoke_variants.py, sample_pairs.py                               check every model variant (CPU); Fig. 4 samples (GPU)
 │   ├── plot_fid.py, plot_loss.py, plot_efficiency.py, budget_table.py   paper figures / tables
+│   ├── collect_results.py                                               every FID / bench / GPU-hour number for the paper
 │   └── encode_latents.py, download_shards.py, repack_latents.py         data preparation
-├── docs/CHANGES.md
+├── docs/CHANGES.md, docs/PAPER_JOBS.md (how to rerun every number of the paper)
 │
 │   not in git (see .gitignore):
 ├── data/                 latents.npy (42GB), labels.npy
@@ -85,6 +89,20 @@ python tools/plot_fid.py
 python tools/plot_loss.py --run "SiT-S/2=logs/train/base_78522.err" --run "SiT-S/2 + ours=logs/train/method_78588.err" --name loss_S2
 python tools/plot_efficiency.py
 python tools/budget_table.py
+```
+
+## Paper experiments (ICME 2027)
+
+All missing numbers of the paper are three queues, one Slurm job each (one GPU, resubmits itself at
+the time limit, finished lines are skipped). Step by step: [docs/PAPER_JOBS.md](docs/PAPER_JOBS.md).
+
+```bash
+mkdir -p logs/queue
+python tools/smoke_variants.py --ckpt results/method/checkpoints/0400000.pt      # CPU, 1 min
+sbatch --exclude=gpu04 --job-name=qA scripts/queue.sh configs/queue_A.txt   # S/2 evals + Table III
+sbatch --exclude=gpu04 --job-name=qB scripts/queue.sh configs/queue_B.txt   # B/2 retrain + Tables II, IX, Fig. 4
+sbatch --exclude=gpu04 --job-name=qC scripts/queue.sh configs/queue_C.txt   # Table IV ablations (after A or B ends)
+python tools/collect_results.py                                             # all numbers
 ```
 
 ## Moving an old copy (code in `v2/`) to this layout

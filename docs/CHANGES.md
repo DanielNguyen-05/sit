@@ -106,3 +106,30 @@ Train (S/2):
 
     EXP=nested_uniform sbatch --job-name=nest_uni  --exclude=gpu02,gpu04 scripts/train.sh method --query-budgets 8,16,32,64 --budget-mode uniform --ckpt-every 25000
     EXP=nested_time    sbatch --job-name=nest_time --exclude=gpu02,gpu04 scripts/train.sh method --query-budgets 8,16,32,64 --budget-mode time --ckpt-every 25000
+
+## Paper experiments (Dec 2026)
+
+Everything the ICME 2027 paper still needs, after the cluster was reset. Defaults reproduce the
+paper's model exactly; old checkpoints load unchanged (state_dict keys are the same).
+
+- `models.py` / `train_utils.py`, ablation switches (stored in the checkpoint like every other
+  architecture flag): `--split H-C-T`, `--comp-branches {both,pool,query}`, `--comp-concat
+  {channel,seq}`, `--decomp {posq,mask,nearest}`, `--no-skip-fusion`, `--shortcut {avg,patch}`,
+  `--cab-adaln` (zero-initialised, so it starts as the plain CAB), `--bottleneck merge`
+  (HDiT-style pixel-unshuffle merge and linear split, same K, core and skip fusion).
+  New configs `SiT-S/2-d7`, `SiT-S/2-w288` (FLOP-matched) and `SiT-S/2-d14` (parameter-matched).
+  The CAB code is shared by compressor and decompressor (`_cab_layer`).
+- `eval_fid.py`: `--seed N` (N != 0) adds `-seedN` to the result name, so the three-seed runs do
+  not skip each other; `--save-npz` keeps all uint8 samples for the ADM evaluator (sFID, IS, P/R).
+- `bench_cost.py`: `--variants` takes model switches (`decomp=mask`, `split=3-6-3`, ...) besides
+  baseline/method; `--flops-only` counts parameters and GFLOPs without timing (CPU is fine).
+- `analyze_budgets.py`: also works for models without a Q-Former compressor.
+- `scripts/queue.sh` + `configs/queue_A.txt`, `queue_B.txt`, `queue_C.txt`: the experiments as three
+  one-GPU jobs (see docs/PAPER_JOBS.md). Logs in `logs/queue/`.
+- `tools/smoke_variants.py` (every variant: build, train step, guided forward, GFLOPs; old
+  checkpoints load strictly; adaLN CAB == plain CAB at init), `tools/sample_pairs.py` (Fig. 4),
+  `tools/collect_results.py` (all FID JSONs, seed mean/std, bench rows, GPU hours from log.txt).
+
+Not run here (no PyTorch on this machine): the first line of every queue runs
+`tools/smoke_variants.py`, which checks all of the above in about a minute.
+
