@@ -42,6 +42,24 @@ DONE="logs/queue/$NAME.done"
 touch "$DONE"
 echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1) | list $LIST | $(date)"
 
+# GPU check: if this GPU cannot run CUDA/cuDNN (taken by another process, broken), stop at once
+# instead of failing every line of the list
+if ! python - <<'PYEOF'
+import torch
+assert torch.cuda.is_available(), "no CUDA device visible"
+free, total = torch.cuda.mem_get_info()
+x = torch.randn(2, 4, 32, 32, device="cuda")
+y = torch.nn.functional.conv2d(x, torch.randn(8, 4, 3, 3, device="cuda"))
+torch.cuda.synchronize()
+print(f"GPU check ok: {torch.cuda.get_device_name()} | free {free / 2**30:.1f} of {total / 2**30:.1f} GiB | "
+      f"torch {torch.__version__} cuDNN {torch.backends.cudnn.version()}", flush=True)
+PYEOF
+then
+    echo "GPU check FAILED on $(hostname), CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}. Nothing was run."
+    nvidia-smi
+    exit 1
+fi
+
 PID=""
 SBATCH_BIN=$(command -v sbatch)
 resubmit() {
