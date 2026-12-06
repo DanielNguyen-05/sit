@@ -43,13 +43,18 @@ touch "$DONE"
 echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1) | list $LIST | $(date)"
 
 PID=""
+SBATCH_BIN=$(command -v sbatch)
 resubmit() {
     echo "Time limit close at $(date)."
     if [ -n "$PID" ]; then kill -TERM -- "-$PID" 2>/dev/null; wait "$PID" 2>/dev/null; fi
     if [ -n "${SLURM_JOB_ID:-}" ] && [ "${RESUB:-0}" -lt 8 ]; then
         EXC=$(scontrol show job "$SLURM_JOB_ID" 2>/dev/null | grep -o 'ExcNodeList=[^ ]*' | cut -d= -f2)
         [ "$EXC" = "(null)" ] && EXC=""
-        RESUB=$(( ${RESUB:-0} + 1 )) sbatch --job-name="${SLURM_JOB_NAME:-queue}" ${EXC:+--exclude="$EXC"} \
+        # clean environment: the new job must not inherit this job's variables (node-local
+        # paths such as TRITON_LIBCUDA_PATH, SLURM_* of this job, the activated conda env)
+        env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-${USER:-}}" \
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            RESUB=$(( ${RESUB:-0} + 1 )) "$SBATCH_BIN" --job-name="${SLURM_JOB_NAME:-queue}" ${EXC:+--exclude="$EXC"} \
             scripts/queue.sh "$LIST"
         echo "Resubmitted (resubmission $(( ${RESUB:-0} + 1 )) of at most 8)."
     else

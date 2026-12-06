@@ -7,7 +7,7 @@ python -u tools/smoke_variants.py --ckpt results/method/checkpoints/0400000.pt r
 
 # ---- 1. cost of every variant on this GPU (Tables I, III, IV: params, GFLOPs, it/s, memory, img/s), ~1 h
 python -u bench_cost.py --models SiT-S/2 SiT-B/2 --variants baseline method --out results/bench/tableI.json
-python -u bench_cost.py --models SiT-S/2 --variants comp_branches=query comp_branches=pool decomp=mask skip_fusion=0 detailer=0 comp_concat=seq decomp=nearest shortcut=patch cab_adaln=1 query_seqlen=16 query_seqlen=64 split=1-10-1 split=3-6-3 bottleneck=merge --out results/bench/tableIV.json
+python -u bench_cost.py --models SiT-S/2 --variants comp_branches=query comp_branches=pool decomp=mask skip_fusion=0 detailer=0 comp_concat=seq decomp=nearest shortcut=patch cab_adaln=1 query_seqlen=16 query_seqlen=64 split=1-10-1 split=3-6-3 bottleneck=merge --out results/bench/tableIV_r2.json
 python -u bench_cost.py --models SiT-S/2-d7 SiT-S/2-w288 SiT-S/4 SiT-S/2-d14 --variants baseline --out results/bench/tableIII.json
 # Table VIII (L/2, XL/2 counted, not trained) and the 512 px FLOP count (K = 128 keeps r = 8)
 python -u bench_cost.py --flops-only --models SiT-L/2 SiT-XL/2 --variants baseline method --out results/bench/tableVIII.json

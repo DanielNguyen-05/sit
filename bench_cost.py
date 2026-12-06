@@ -103,6 +103,9 @@ def bench_train(model_name, variant, args, device, amp_dtype):
     model = raw
     if args.compile and device.type == "cuda":
         torch._dynamo.config.suppress_errors = True
+        # fresh compiler state for every model: dynamo keeps at most 8 compiled versions of
+        # SiT.forward (cache_size_limit), so from the 9th variant on it silently ran eager
+        torch._dynamo.reset()
         model = torch.compile(raw)
     transport = create_transport("Linear", "velocity", None, None, None)
     opt = torch.optim.AdamW(raw.parameters(), lr=1e-4, weight_decay=0)

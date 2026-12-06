@@ -57,7 +57,8 @@ activate_env() {
 setup_libcuda() {
     local lib dir
     lib=$( { /sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null; } | awk '/libcuda\.so\.1 /{print $NF; exit}')
-    if [ -n "$lib" ] && [ -z "${TRITON_LIBCUDA_PATH:-}" ]; then
+    # also when the variable was inherited from another job and points to that node's /tmp
+    if [ -n "$lib" ] && { [ -z "${TRITON_LIBCUDA_PATH:-}" ] || [ ! -e "$TRITON_LIBCUDA_PATH/libcuda.so" ]; }; then
         dir="${TMPDIR:-/tmp}/triton_libcuda_${SLURM_JOB_ID:-$$}"
         mkdir -p "$dir" && ln -sf "$lib" "$dir/libcuda.so"
         export TRITON_LIBCUDA_PATH="$dir"
