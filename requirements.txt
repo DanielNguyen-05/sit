@@ -1,12 +1,13 @@
-# Versions this code was tested with (CPU, Python 3.12). Install PyTorch first, from the CUDA 12.1
-# index, which matches the cluster driver (535) and still supports V100:
+# Versions this code was tested with (Python 3.12). PyTorch is the CUDA 11.8 build: it runs on every
+# GPU node of the cluster. The CUDA 12.1 build fails on gpu01/gpu02 (driver 525 = CUDA 12.0) with
+# "cuDNN error: CUDNN_STATUS_NOT_INITIALIZED"; it only works on gpu03 (driver 535).
 #
-#   pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+#   pip install "torch==2.5.1+cu118" "torchvision==0.20.1+cu118" --index-url https://download.pytorch.org/whl/cu118
 #   pip install -r requirements.txt
 #
---extra-index-url https://download.pytorch.org/whl/cu121
-torch==2.5.1          # pinned here too: without the pin, pip upgrades torch to a CUDA 13 build the driver cannot run
-torchvision==0.20.1
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.5.1+cu118    # pinned with the +cu118 tag: without it pip keeps or pulls another CUDA build
+torchvision==0.20.1+cu118
 timm==1.0.30
 diffusers==0.35.2     # do not use a newer release with torch 2.5: 0.41 fails at import (needs torch.accelerator)
 accelerate

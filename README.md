@@ -53,7 +53,7 @@ when the repository is cloned somewhere else. To put data or results elsewhere, 
 
 ```bash
 conda create -n sit python=3.12 -y && conda activate sit
-pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+pip install "torch==2.5.1+cu118" "torchvision==0.20.1+cu118" --index-url https://download.pytorch.org/whl/cu118
 pip install -r requirements.txt          # diffusers must stay at 0.35.2 with torch 2.5
 ```
 

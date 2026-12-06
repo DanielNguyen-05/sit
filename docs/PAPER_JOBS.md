@@ -24,7 +24,7 @@ git add -A ":!Claude outputs" && git commit -m "paper: ablation switches, queue 
 cd /media/ltnghia33 && git clone https://github.com/DanielNguyen-05/sit.git && cd sit
 # nếu miniconda cũng mất: cài lại vào /media/ltnghia33/miniconda3 (đường dẫn trong scripts/env.sh), rồi
 conda create -n sit python=3.12 -y && conda activate sit
-pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+pip install "torch==2.5.1+cu118" "torchvision==0.20.1+cu118" --index-url https://download.pytorch.org/whl/cu118
 pip install -r requirements.txt
 
 # từ Mac đẩy dữ liệu và checkpoint lên (khoảng 55GB; thay <user>@<server>)
