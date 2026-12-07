@@ -207,7 +207,13 @@ def evaluate(ckpt, args, rank, world, device, vae, inception, ref_mu, ref_sigma,
     if args.save_stats and rank == 0:
         np.savez(os.path.splitext(args._out)[0] + "_stats.npz", mu=mu, sigma=sigma)
     if keep_imgs:
-        np.savez(os.path.splitext(args._out)[0] + "_samples.npz", arr_0=imgs[:n_kept])   # ADM evaluator format
+        npz = os.path.splitext(args._out)[0] + "_samples.npz"
+        if os.environ.get("SIT_NPZ_DIR"):     # big files (~9 GB each) may go to another disk, see scripts/env.sh
+            run = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(args._out))))
+            os.makedirs(os.environ["SIT_NPZ_DIR"], exist_ok=True)
+            npz = os.path.join(os.environ["SIT_NPZ_DIR"], f"{run}__{os.path.basename(npz)}")
+        np.savez(npz, arr_0=imgs[:n_kept])   # ADM evaluator format
+        log(f"saved {imgs[:n_kept].shape[0]:,} samples -> {npz}")
     elif args.save_npz:
         log("--save-npz needs a single process (python eval_fid.py, not torchrun with several GPUs); not saved")
     del model

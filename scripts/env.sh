@@ -30,6 +30,8 @@ CONDA_ENV=${CONDA_ENV:-sit}
 # ---------------------------------------------------------------- data and outputs
 # The Python side reads the same variables (paths.py), so both always agree.
 export SIT_DATA=${DATA:-${SIT_DATA:-$SIT_ROOT/data}}           # latents.npy + labels.npy
+# --save-npz sample files (~9 GB each) go to the second disk: /media is under a per-user quota
+export SIT_NPZ_DIR=${SIT_NPZ_DIR:-/media02/ltnghia33/sit_npz}
 export SIT_FID_REF=${FID_REF:-${SIT_FID_REF:-$SIT_ROOT/fid_ref}}  # FID stats, Inception, SD-VAE
 export SIT_RESULTS=${RESULTS:-${SIT_RESULTS:-$SIT_ROOT/results}}  # results/<exp>/...
 export SIT_LOGS=${SIT_LOGS:-$SIT_ROOT/logs}                       # Slurm logs (see #SBATCH --output)
