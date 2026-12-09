@@ -40,7 +40,7 @@ NAME=$(basename "$LIST" .txt)
 mkdir -p "logs/queue/$NAME"
 DONE="logs/queue/$NAME.done"
 touch "$DONE"
-echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1) | list $LIST | $(date)"
+echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | sed -n 1p) | list $LIST | $(date)"
 
 # GPU check: if this GPU cannot run CUDA/cuDNN (taken by another process, broken), stop at once
 # instead of failing every line of the list

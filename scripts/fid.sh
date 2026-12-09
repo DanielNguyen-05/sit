@@ -43,7 +43,7 @@ cd "$SIT_ROOT"
 export HF_HUB_OFFLINE=1          # VAE is loaded by folder path, Inception from TORCH_HOME: no network needed
 NGPU=${SLURM_GPUS_ON_NODE:-1}
 
-echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1) | $(date)"
+echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | sed -n 1p) | $(date)"
 if [ "${SMOKE:-0}" = "1" ]; then
     for c in "${CKPTS[@]}"; do
         torchrun --standalone --nproc_per_node="$NGPU" eval_fid.py --ckpt "$c" --ref-stats "$REF_STATS" --vae "$VAE_DIR" \

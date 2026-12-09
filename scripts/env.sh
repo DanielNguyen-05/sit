@@ -58,7 +58,9 @@ activate_env() {
 # Give Triton a private folder with the missing name (local /tmp, so jobs never share it).
 setup_libcuda() {
     local lib dir
-    lib=$( { /sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null; } | awk '/libcuda\.so\.1 /{print $NF; exit}')
+    # awk reads to the end (no early "exit"): an early exit makes ldconfig die of SIGPIPE, which
+    # under "set -eo pipefail" (train.sh, fid.sh) killed the whole script now and then (exit 141)
+    lib=$( { /sbin/ldconfig -p 2>/dev/null || ldconfig -p 2>/dev/null; } | awk '/libcuda\.so\.1 / && !f {print $NF; f=1}' ) || true
     # also when the variable was inherited from another job and points to that node's /tmp
     if [ -n "$lib" ] && { [ -z "${TRITON_LIBCUDA_PATH:-}" ] || [ ! -e "$TRITON_LIBCUDA_PATH/libcuda.so" ]; }; then
         dir="${TMPDIR:-/tmp}/triton_libcuda_${SLURM_JOB_ID:-$$}"
