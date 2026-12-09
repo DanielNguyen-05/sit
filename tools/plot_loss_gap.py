@@ -65,7 +65,7 @@ def main(args):
     a2.set_ylabel(r"$(\mathcal{L}_{\mathrm{ours}}-\mathcal{L}_{\mathrm{base}})/\mathcal{L}_{\mathrm{base}}$ (%)")
     a2.set_title("(b) relative difference", fontsize=9)
     a2.text(0.02, 0.96, "ours worse", transform=a2.transAxes, fontsize=7, color=INK2, va="top")
-    a2.text(0.02, 0.04, "ours better", transform=a2.transAxes, fontsize=7, color=INK2, va="bottom")
+    a2.text(0.98, 0.04, "ours better", transform=a2.transAxes, fontsize=7, color=INK2, va="bottom", ha="right")
     for ax in (a1, a2):
         ax.set_xlabel(r"noise level $t$   (0 = noise, 1 = data)")
         ax.set_xlim(0, 1)
