@@ -7,7 +7,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
-#SBATCH --time=10:00:00
+#SBATCH --time=1-00:00:00
 #
 # Table IX: sFID, IS, precision and recall with the official ADM evaluator (guided-diffusion),
 # on the 50K-sample files saved by eval_fid.py --save-npz. TensorFlow runs on the CPU here
@@ -21,8 +21,12 @@
 #   wget https://openaipublic.blob.core.windows.net/diffusion/jul-2021/ref_batches/imagenet/256/VIRTUAL_imagenet256_labeled.npz
 #   wget https://openaipublic.blob.core.windows.net/diffusion/jul-2021/ref_batches/classify_image_graph_def.pb
 #
-# Then, from the repository root:
+# The evaluator still uses np.bool, removed in numpy >= 1.24; patch it once:
+#   sed -i 's/dtype=np\.bool\b/dtype=bool/g' /media/ltnghia33/guided-diffusion/evaluations/evaluator.py
+#
+# Then, from the repository root (about 3 h per sample file on 8 CPUs):
 #   mkdir -p logs/adm && sbatch scripts/adm_eval.sh
+#   ONLY="baseline method" sbatch scripts/adm_eval.sh        # only these runs (two jobs in parallel)
 # Results: logs/adm/<run>.txt (one per sample file) and a summary at the end of the .out file.
 set -o pipefail
 NPZ_DIR=${SIT_NPZ_DIR:-/media02/ltnghia33/sit_npz}
@@ -43,6 +47,7 @@ echo "Job ${SLURM_JOB_ID:-LOCAL} on $(hostname) | $(date)"
 
 for s in "$NPZ_DIR"/*_samples.npz; do
     run=$(basename "$s" | sed 's/__.*//')
+    if [ -n "${ONLY:-}" ] && [[ " $ONLY " != *" $run "* ]]; then continue; fi
     out="$REPO/logs/adm/${run}.txt"
     if grep -q "^Recall" "$out" 2>/dev/null; then echo "[$run] done before"; continue; fi
     echo "[$run] start $(date '+%m-%d %H:%M'): $s"
